@@ -1,6 +1,13 @@
 # SArf Package - Changelog
 
-## Version 2.0 (CURRENT) - 2024
+## Package version 0.2.0 (CURRENT) - December 2026
+
+Fixes block cross-validation, which always fell back to k-means, and adds the
+`cv_method`, `buffer` and `lbo_sample` arguments. See [NEWS.md](NEWS.md) for details.
+
+---
+
+## Version 2.0 - 2024
 
 ### ✨ New Features
 - **ALE plots now use top 6 variables from importance ranking**

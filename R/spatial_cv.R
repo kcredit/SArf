@@ -3,9 +3,14 @@
 #' @param formula Model formula
 #' @param data Spatial data
 #' @param spatial_weights Spatial weights listw object
-#' @param n_folds Number of CV folds
-#' @param n_bootstrap Number of bootstrap iterations
-#' @param block_range Spatial blocking range in meters
+#' @param coords Optional coordinate matrix if data is not an sf object
+#' @param n_folds Number of CV folds (ignored for cv_method = "lbo")
+#' @param n_bootstrap Number of iterations. Folds are redrawn in each one.
+#' @param cv_method "block", "lbo", "hilbert" or "kmeans" (see SArf())
+#' @param buffer Exclusion distance around test observations. NULL = automatic
+#'   for "block" and "lbo", 0 for "hilbert" and "kmeans" (see SArf())
+#' @param lbo_sample Number of test observations per iteration for "lbo"
+#' @param block_range Block size for cv_method = "block"
 #' @param num_trees Number of trees in RF
 #' @param mtry Number of variables to split on
 #' @param seed Random seed
@@ -13,294 +18,176 @@
 #'
 #' @return List with CV results
 #' @keywords internal
-spatial_cv_rf <- function(formula, data, spatial_weights, n_folds = 5,
-                          n_bootstrap = 20, block_range = 1000, num_trees = 500,
+spatial_cv_rf <- function(formula, data, spatial_weights, coords = NULL,
+                          n_folds = 5, n_bootstrap = 20,
+                          cv_method = c("block", "lbo", "hilbert", "kmeans"),
+                          buffer = NULL, lbo_sample = NULL,
+                          block_range = 1000, num_trees = 500,
                           mtry = NULL, seed = 1111, verbose = TRUE) {
-  
+
+  cv_method <- match.arg(cv_method)
+  start_time <- Sys.time()
   set.seed(seed)
-  
-  # Check data size and warn if large
+
   n_obs <- nrow(data)
-  total_models <- n_folds * n_bootstrap
-  
+  response_var <- all.vars(formula)[1]
+  k_neighbors <- round(mean(sapply(spatial_weights$neighbours, length)))
+  formula_with_lag <- stats::update(formula, ~ . + spatial_lag)
+
+  xy <- cv_coords(data, coords)
+  crs <- if (inherits(data, "sf") && !isTRUE(sf::st_is_longlat(data))) sf::st_crs(data) else NA
+  model_df <- if (inherits(data, "sf")) sf::st_drop_geometry(data) else as.data.frame(data)
+  y <- model_df[[response_var]]
+
+  # Buffer distance
+  if (is.null(buffer)) {
+    buffer <- if (cv_method %in% c("block", "lbo")) default_buffer(xy, k_neighbors) else 0
+    if (verbose && buffer > 0) {
+      cat(sprintf("  Buffer set to %.0f (median distance to the %dth nearest neighbour)\n",
+                  buffer, k_neighbors))
+    }
+  }
+  if (!is.numeric(buffer) || length(buffer) != 1 || is.na(buffer) || buffer < 0) {
+    stop("buffer must be a single non-negative number")
+  }
+
   if (verbose) {
     cat("  Dataset size:", n_obs, "observations\n")
-    cat("  Total models to fit:", total_models, "\n")
+    cat("  CV method:", cv_method, "| buffer:", round(buffer), "\n")
   }
-  
-  # Memory warning
-  if (n_obs > 2000 && total_models > 50) {
-    warning("Large dataset (", n_obs, " obs) with many models (", total_models, 
-            "). Consider reducing n_bootstrap or n_folds to avoid memory issues.")
-  }
-  
-  # Extract response variable
-  response_var <- all.vars(formula)[1]
-  predictor_vars <- all.vars(formula)[-1]
-  
-  # Extract k (number of neighbors) from spatial_weights
-  k_neighbors <- round(mean(sapply(spatial_weights$neighbours, length)))
-  
-  # Convert to non-spatial for blockCV
-  if (inherits(data, "sf")) {
-    data_spatial <- data
-    # Ensure correct CRS for blocking
-    if (sf::st_is_longlat(data_spatial)) {
-      data_spatial <- sf::st_transform(data_spatial, 3857)  # Web Mercator
+
+  all_predictions <- list()
+  all_importances <- list()
+  all_models <- list()
+  fold_list <- vector("list", n_bootstrap)
+  counter <- 0L
+
+  if (verbose) cat("  Running spatial cross-validation...\n")
+
+  for (iter in seq_len(n_bootstrap)) {
+    # Folds are redrawn in every iteration, so results do not hinge on one draw
+    cv <- make_cv_folds(xy, cv_method, n_folds, buffer, block_range,
+                        lbo_sample, crs, seed = seed + iter - 1)
+    fold_list[[iter]] <- cv
+    sizes <- vapply(cv$folds, function(f) length(f$train), integer(1))
+    if (min(sizes) <= k_neighbors) {
+      stop("The buffer leaves only ", min(sizes), " training observations in a fold, ",
+           "but k_neighbors = ", k_neighbors, ". Use a smaller buffer or block_range, ",
+           "or cv_method = \"lbo\".")
     }
-  } else {
-    stop("Data must be sf object for spatial blocking")
-  }
-  
-  # Create spatial blocks with robust error handling
-  if (verbose) cat("  Creating spatial blocks...\n")
-  
-  # Use k-means directly for large datasets to save memory
-  coords_mat <- sf::st_coordinates(sf::st_centroid(sf::st_geometry(data_spatial)))
-  
-  if (n_obs > 5000) {
-    if (verbose) cat("  Large dataset detected, using k-means clustering...\n")
-    set.seed(seed)
-    km <- kmeans(coords_mat, centers = n_folds, nstart = 10)  # Fewer starts for speed
-    
-    folds_list <- lapply(1:n_folds, function(i) {
-      test_idx <- which(km$cluster == i)
-      train_idx <- which(km$cluster != i)
-      list(train_idx, test_idx)
-    })
-    
-    sb <- list(folds_ids = folds_list)
-    
-  } else {
-    # Try blockCV for smaller datasets
-    sb <- tryCatch({
-      sb_temp <- blockCV::cv_spatial(
-        x = data_spatial,
-        column = NULL,
-        k = n_folds,
-        size = block_range,
-        selection = "random",
-        iteration = 50,  # Fewer iterations
-        progress = FALSE
-      )
-      
-      # Validate folds
-      valid_folds <- TRUE
-      for (i in 1:n_folds) {
-        if (length(sb_temp$folds_ids[[i]]) < 2 ||
-            length(sb_temp$folds_ids[[i]][[1]]) == 0 ||
-            length(sb_temp$folds_ids[[i]][[2]]) == 0) {
-          valid_folds <- FALSE
-          break
+    if (iter == 1 && min(sizes) < 0.25 * n_obs) {
+      warning("The buffer leaves less than 25% of the data for training in at least ",
+              "one fold. Consider a smaller buffer or cv_method = \"lbo\".")
+    }
+    if (verbose && iter == 1) {
+      if (cv_method == "lbo") {
+        cat(sprintf("    %d test observations, %.0f training observations on average\n",
+                    length(cv$folds), mean(sizes)))
+      } else {
+        for (f in seq_along(cv$folds)) {
+          cat(sprintf("    Fold %d: %d train, %d test, %d dropped\n", f, sizes[f],
+                      length(cv$folds[[f]]$test), length(cv$folds[[f]]$dropped)))
         }
       }
-      
-      if (!valid_folds) stop("Invalid folds")
-      sb_temp
-      
-    }, error = function(e) {
-      if (verbose) cat("  blockCV failed, using k-means...\n")
-      set.seed(seed)
-      km <- kmeans(coords_mat, centers = n_folds, nstart = 10)
-      
-      folds_list <- lapply(1:n_folds, function(i) {
-        test_idx <- which(km$cluster == i)
-        train_idx <- which(km$cluster != i)
-        list(train_idx, test_idx)
-      })
-      
-      list(folds_ids = folds_list)
-    })
-  }
-  
-  # Verify folds
-  if (verbose) {
-    cat("  Fold sizes:\n")
-    for (i in 1:n_folds) {
-      train_n <- length(sb$folds_ids[[i]][[1]])
-      test_n <- length(sb$folds_ids[[i]][[2]])
-      cat(sprintf("    Fold %d: %d train, %d test\n", i, train_n, test_n))
     }
-  }
-  
-  # Storage for results - more memory efficient
-  all_predictions <- vector("list", total_models)
-  all_importances <- vector("list", total_models)
-  all_models <- vector("list", total_models)
-  result_counter <- 1
-  
-  # Get all coordinates once (for efficiency)
-  all_coords <- sf::st_coordinates(sf::st_centroid(sf::st_geometry(data)))
-  
-  # Run spatial CV bootstrap
-  if (verbose) cat("  Running spatial CV bootstrap...\n")
-  
-  for (iter in 1:n_bootstrap) {
     if (verbose && (iter == 1 || iter %% 5 == 0)) {
       cat("    Iteration", iter, "of", n_bootstrap, "\n")
     }
-    
-    for (fold in 1:n_folds) {
-      
-      # Get train/test indices
-      train_idx <- sb$folds_ids[[fold]][[1]]
-      test_idx <- sb$folds_ids[[fold]][[2]]
-      
-      # Subset data
-      train_data <- data[train_idx, ]
-      test_data <- data[test_idx, ]
-      
-      # Calculate spatial lag WITHIN training fold
-      train_coords <- sf::st_coordinates(sf::st_centroid(sf::st_geometry(train_data)))
-      train_nb <- spdep::knn2nb(spdep::knearneigh(train_coords, k = k_neighbors))
-      train_lw <- spdep::nb2listw(train_nb, style = "W", zero.policy = TRUE)
-      
-      # Get train data as data.frame
-      train_df <- if (inherits(train_data, "sf")) {
-        sf::st_drop_geometry(train_data)
-      } else {
-        as.data.frame(train_data)
-      }
-      
-      # Add spatial lag for TRAINING set (uses training neighbors & training y)
-      train_df$spatial_lag <- spdep::lag.listw(
-        train_lw, 
-        train_df[[response_var]], 
-        zero.policy = TRUE
-      )
-      
-      # Update formula
-      formula_with_lag <- update(formula, ~ . + spatial_lag)
-      
-      # Fit RF on training data
+
+    for (fold in seq_along(cv$folds)) {
+      train_idx <- cv$folds[[fold]]$train
+      test_idx <- cv$folds[[fold]]$test
+      train_xy <- xy[train_idx, , drop = FALSE]
+      train_df <- model_df[train_idx, , drop = FALSE]
+      test_df <- model_df[test_idx, , drop = FALSE]
+
+      # Training lag: k nearest OTHER training observations
+      train_lw <- suppressWarnings(spdep::nb2listw(
+        spdep::knn2nb(spdep::knearneigh(train_xy, k = k_neighbors)), style = "W"))
+      train_df$spatial_lag <- spdep::lag.listw(train_lw, y[train_idx])
+
+      # Test lag: k nearest training observations only
+      test_df$spatial_lag <- vapply(test_idx, function(i) {
+        d2 <- (train_xy[, 1] - xy[i, 1])^2 + (train_xy[, 2] - xy[i, 2])^2
+        mean(y[train_idx][order(d2)[seq_len(k_neighbors)]])
+      }, numeric(1))
+
+      # LBO fits one forest per test observation. They are nearly identical, so
+      # only the first n_folds of each iteration are kept for importance and ALE.
+      keep <- cv_method != "lbo" || fold <= n_folds
       rf_model <- ranger::ranger(
-        formula = formula_with_lag,
-        data = train_df,
-        num.trees = num_trees,
-        mtry = mtry,
-        importance = "permutation",
-        seed = seed + iter * 10 + fold,
-        verbose = FALSE
+        formula = formula_with_lag, data = train_df, num.trees = num_trees,
+        mtry = mtry, importance = if (keep) "permutation" else "none",
+        seed = seed + iter * 10 + fold, verbose = FALSE
       )
-      
-      # CRITICAL FIX: Calculate spatial lag for TEST set using ONLY training neighbors
-      test_coords <- all_coords[test_idx, , drop = FALSE]
-      test_df <- if (inherits(test_data, "sf")) {
-        sf::st_drop_geometry(test_data)
-      } else {
-        as.data.frame(test_data)
-      }
-      
-      # For each test observation, find k nearest neighbors in TRAINING set
-      # and calculate spatial lag using ONLY training y values
-      test_df$spatial_lag <- numeric(nrow(test_df))
-      
-      for (i in 1:nrow(test_coords)) {
-        # Calculate distances from this test point to all training points
-        dists <- sqrt(rowSums(sweep(train_coords, 2, test_coords[i, ], "-")^2))
-        
-        # Find k nearest training neighbors (use same k as in spatial_weights)
-        k_to_use <- min(k_neighbors, length(dists))
-        nearest_train_indices <- order(dists)[1:k_to_use]
-        
-        # Calculate spatial lag with W-style weights (simple mean)
-        # This matches the row-standardized weights used in training
-        test_df$spatial_lag[i] <- mean(train_df[[response_var]][nearest_train_indices])
-      }
-      
-      # Predict on TEST set with properly calculated spatial lag
-      test_predictions <- predict(rf_model, data = test_df)$predictions
-      
-      # Also calculate spatial lag for TRAINING set for in-sample predictions
-      # (this is already done above, so we can predict on training too)
-      train_predictions <- predict(rf_model, data = train_df)$predictions
-      
-      # Combine predictions for full dataset
-      full_predictions <- numeric(nrow(data))
-      full_predictions[train_idx] <- train_predictions
-      full_predictions[test_idx] <- test_predictions
-      
-      # Get observed values
-      full_df <- if (inherits(data, "sf")) {
-        sf::st_drop_geometry(data)
-      } else {
-        as.data.frame(data)
-      }
-      
-      # Create spatial_lag vector in correct order
-      spatial_lag_full <- numeric(nrow(data))
-      spatial_lag_full[train_idx] <- train_df$spatial_lag
-      spatial_lag_full[test_idx] <- test_df$spatial_lag
-      
-      # Store results
-      all_predictions[[result_counter]] <- data.frame(
-        cv_iter = result_counter,
-        fold = fold,
-        iteration = iter,
-        row_id = 1:nrow(data),
-        prediction = full_predictions,
-        observed = full_df[[response_var]],
-        spatial_lag = spatial_lag_full,
-        in_training = 1:nrow(data) %in% train_idx
+
+      counter <- counter + 1L
+      all_predictions[[counter]] <- data.frame(
+        cv_iter = counter, fold = fold, iteration = iter, row_id = test_idx,
+        prediction = stats::predict(rf_model, data = test_df)$predictions,
+        observed = y[test_idx], spatial_lag = test_df$spatial_lag,
+        n_train = length(train_idx), in_training = FALSE
       )
-      
-      all_importances[[result_counter]] <- rf_model$variable.importance
-      all_models[[result_counter]] <- list(
-        model = rf_model,
-        train_data = train_df,
-        fold = fold,
-        iteration = iter
-      )
-      
-      result_counter <- result_counter + 1
-      
-      # Garbage collection every 10 models
-      if (result_counter %% 10 == 0) gc(verbose = FALSE)
+      if (keep) {
+        all_importances[[length(all_importances) + 1L]] <- rf_model$variable.importance
+        all_models[[length(all_models) + 1L]] <- list(
+          model = rf_model, train_data = train_df, fold = fold, iteration = iter)
+      }
     }
   }
-  
-  # Combine predictions
+
   predictions_df <- dplyr::bind_rows(all_predictions)
-  
-  # Calculate metrics (OUT-OF-SAMPLE only)
-  predictions_summary <- predictions_df %>%
-    dplyr::filter(in_training == FALSE) %>%  # Only test set predictions
-    dplyr::group_by(row_id) %>%
-    dplyr::summarise(
-      pred_mean = mean(prediction, na.rm = TRUE),
-      pred_sd = sd(prediction, na.rm = TRUE),
-      observed = dplyr::first(observed),
-      .groups = 'drop'
-    )
-  
-  rmse <- sqrt(mean((predictions_summary$pred_mean - predictions_summary$observed)^2, 
-                   na.rm = TRUE))
-  r2 <- cor(predictions_summary$pred_mean, predictions_summary$observed, 
-           use = "complete.obs")^2
-  
-  # Moran's I on residuals
+
+  # Metrics use out-of-sample predictions only, averaged over iterations
+  by_row <- split(predictions_df, predictions_df$row_id)
+  predictions_summary <- data.frame(
+    row_id = as.integer(names(by_row)),
+    pred_mean = vapply(by_row, function(d) mean(d$prediction), numeric(1)),
+    pred_sd = vapply(by_row, function(d) stats::sd(d$prediction), numeric(1)),
+    observed = vapply(by_row, function(d) d$observed[1], numeric(1)),
+    row.names = NULL
+  )
+  rmse <- sqrt(mean((predictions_summary$pred_mean - predictions_summary$observed)^2))
+  r2 <- stats::cor(predictions_summary$pred_mean, predictions_summary$observed)^2
+
+  # Accuracy of each iteration, which shows how much results depend on the folds
+  by_iteration <- do.call(rbind, lapply(split(predictions_df, predictions_df$iteration),
+    function(d) data.frame(iteration = d$iteration[1],
+      rmse = sqrt(mean((d$prediction - d$observed)^2)),
+      r2 = stats::cor(d$prediction, d$observed)^2)))
+
+  # Moran's I on residuals (weights are rebuilt if only a sample was tested)
   residuals <- predictions_summary$pred_mean - predictions_summary$observed
-  moran_resid <- spdep::moran.test(residuals, spatial_weights, zero.policy = TRUE)
-  
+  resid_weights <- if (nrow(predictions_summary) == n_obs) spatial_weights else
+    suppressWarnings(create_spatial_weights(
+      data = NULL, coords = xy[predictions_summary$row_id, , drop = FALSE],
+      k_neighbors = min(k_neighbors, nrow(predictions_summary) - 1)))
+  moran_resid <- spdep::moran.test(residuals, resid_weights, zero.policy = TRUE)
+  elapsed <- as.numeric(difftime(Sys.time(), start_time, units = "secs"))
+
   if (verbose) {
     cat("  Spatial CV Results:\n")
     cat("    RMSE:", round(rmse, 4), "\n")
-    cat("    R²:", round(r2, 4), "\n")
-    cat("    Moran's I (residuals):", round(moran_resid$estimate[1], 4), 
+    cat("    R\u00b2:", round(r2, 4), "\n")
+    if (n_bootstrap > 1) {
+      cat(sprintf("    R\u00b2 by iteration: %.3f to %.3f\n",
+                  min(by_iteration$r2), max(by_iteration$r2)))
+    }
+    cat("    Moran's I (residuals):", round(moran_resid$estimate[1], 4),
         "( p =", format.pval(moran_resid$p.value), ")\n")
   }
-  
-  return(list(
+
+  list(
     predictions = predictions_df,
     predictions_summary = predictions_summary,
     importances = all_importances,
     models = all_models,
-    metrics = list(
-      rmse = rmse,
-      r2 = r2,
-      morans_i = moran_resid$estimate[1],
-      morans_p = moran_resid$p.value
-    ),
-    folds = sb  # Return fold structure for transparency
-  ))
+    metrics = list(rmse = rmse, r2 = r2, morans_i = moran_resid$estimate[1],
+                   morans_p = moran_resid$p.value, by_iteration = by_iteration),
+    cv_method = cv_method,
+    buffer = buffer,
+    elapsed = elapsed,
+    folds = fold_list,
+    fold_plots = plot_cv_folds(data, xy, fold_list[[1]], cv_method, buffer)
+  )
 }

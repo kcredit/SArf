@@ -8,8 +8,12 @@ spatial_cv_rf(
   formula,
   data,
   spatial_weights,
+  coords = NULL,
   n_folds = 5,
   n_bootstrap = 20,
+  cv_method = c("block", "lbo", "hilbert", "kmeans"),
+  buffer = NULL,
+  lbo_sample = NULL,
   block_range = 1000,
   num_trees = 500,
   mtry = NULL,
@@ -24,11 +28,20 @@ spatial_cv_rf(
 
 \item{spatial_weights}{Spatial weights listw object}
 
-\item{n_folds}{Number of CV folds}
+\item{coords}{Optional coordinate matrix if data is not an sf object}
 
-\item{n_bootstrap}{Number of bootstrap iterations}
+\item{n_folds}{Number of CV folds (ignored for cv_method = "lbo")}
 
-\item{block_range}{Spatial blocking range in meters}
+\item{n_bootstrap}{Number of iterations. Folds are redrawn in each one.}
+
+\item{cv_method}{"block", "lbo", "hilbert" or "kmeans" (see SArf())}
+
+\item{buffer}{Exclusion distance around test observations. NULL = automatic
+for "block" and "lbo", 0 for "hilbert" and "kmeans" (see SArf())}
+
+\item{lbo_sample}{Number of test observations per iteration for "lbo"}
+
+\item{block_range}{Block size for cv_method = "block"}
 
 \item{num_trees}{Number of trees in RF}
 

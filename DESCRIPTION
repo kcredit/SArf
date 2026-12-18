@@ -1,7 +1,7 @@
 Package: SArf
 Type: Package
 Title: Spatial Autoregressive Random Forest with Uncertainty Quantification
-Version: 0.1.0
+Version: 0.2.0
 Authors@R: person("Kevin", "Credit", email = "kevin.credit@mu.ie", role = c("aut", "cre"))
 Description: Implements spatial autoregressive random forest models with proper 
     uncertainty quantification through spatial cross-validation bootstrap. Provides
@@ -18,7 +18,7 @@ Imports:
     sf (>= 1.0.0),
     spdep (>= 1.2.0),
     spatialreg (>= 1.2.0),
-    blockCV (>= 3.0.0),
+    blockCV (>= 4.0-0),
     iml (>= 0.11.0),
     ggplot2 (>= 3.3.0),
     dplyr (>= 1.0.0),
@@ -34,4 +34,4 @@ Suggests:
 VignetteBuilder: knitr
 URL: https://github.com/kcredit/SArf
 BugReports: https://github.com/kcredit/SArf/issues
-Config/roxygen2/version: 8.0.0
+Config/roxygen2/version: 8.1.0

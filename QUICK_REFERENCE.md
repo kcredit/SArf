@@ -44,7 +44,10 @@ SArf(
   # Cross-validation
   n_folds = 5,                # Number of CV folds
   n_bootstrap = 20,           # Bootstrap iterations
-  block_range = 1000,         # Spatial block size (meters)
+  cv_method = "block",        # "block", "lbo", "hilbert" or "kmeans"
+  buffer = NULL,              # Exclusion distance (NULL = automatic)
+  lbo_sample = NULL,          # Test observations per iteration for "lbo"
+  block_range = 1000,         # Spatial block size (units of the CRS)
   
   # Random forest
   num_trees = 500,            # Trees in forest
@@ -58,6 +61,25 @@ SArf(
   verbose = TRUE              # Print progress?
 )
 ```
+
+## Choosing a Cross-Validation Method
+
+`cv_method` sets how training and test data are separated, and `buffer` sets the
+exclusion distance: training observations within this distance of any test
+observation are dropped.
+
+| `cv_method` | How it works | Default `buffer` | When to use it |
+|---|---|---|---|
+| `"block"` (default) | Contiguous blocks from `blockCV` | Median distance to the `k_neighbors`-th nearest neighbour | Predicting places with no observed outcomes nearby, for medium or large datasets |
+| `"lbo"` | Leave-ball-out: each observation is predicted on its own | Same as above | Same question as above, for small datasets or with `lbo_sample` |
+| `"hilbert"` | Test folds spread evenly over the study area | 0 | Filling gaps between nearby observations |
+| `"kmeans"` | k-means clusters of the coordinates | 0 | Predicting a whole unobserved district |
+
+- Accuracy can differ a lot between methods, so report the method and buffer with your results.
+- `"lbo"` fits one forest per test observation. Set `lbo_sample` (e.g. 500) to test a random sample.
+- `buffer` and `block_range` are in the units of the data's CRS. Use a local projected CRS
+  in metres. Distances in Web Mercator (EPSG:3857) are not true metres.
+- `plot(results, which = "folds")` maps the folds that were actually used.
 
 ## 📊 Output Components
 

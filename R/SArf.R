@@ -7,9 +7,18 @@
 #' @param data Spatial data (sf object or data.frame with spatial information)
 #' @param coords Optional: matrix of coordinates if data is not sf object
 #' @param k_neighbors Number of neighbors for spatial weights (default: 20)
-#' @param n_folds Number of spatial CV folds (default: 5)
-#' @param n_bootstrap Number of bootstrap iterations per fold (default: 20)
-#' @param block_range Spatial blocking range in meters (default: 1000)
+#' @param n_folds Number of spatial CV folds (default: 5). Ignored for
+#'   \code{cv_method = "lbo"}.
+#' @param n_bootstrap Number of iterations (default: 20). Folds are redrawn in each one.
+#' @param cv_method Cross-validation method (default: "block"). See Details.
+#' @param buffer Exclusion distance, in the units of the data's projected CRS.
+#'   Training observations within this distance of a test observation are dropped.
+#'   The default (NULL) uses the median distance to the \code{k_neighbors}-th nearest
+#'   neighbour for "block" and "lbo", and 0 for "hilbert" and "kmeans".
+#' @param lbo_sample Number of randomly chosen test observations per iteration for
+#'   \code{cv_method = "lbo"} (default: NULL, all observations)
+#' @param block_range Size of the spatial blocks in the units of the data's projected
+#'   CRS (default: 1000). Only used for \code{cv_method = "block"}.
 #' @param num_trees Number of trees in random forest (default: 500)
 #' @param mtry Number of variables to split on at each node (default: NULL, auto-selected)
 #' @param alpha Significance level for Moran's I test (default: 0.05)
@@ -29,6 +38,7 @@
 #'   \item moran_test: Moran's I test results for dependent variable
 #'   \item moran_plot: ggplot object of Moran's I scatter plot
 #'   \item spatial_cv_results: Spatial CV predictions and metrics
+#'   \item fold_plots: Maps of the folds actually used (first iteration)
 #'   \item model_comparison: Comparison table of RF vs spatial econometric models (NULL if run_spatial_models = FALSE)
 #'   \item variable_importance: Variable importance with 95\% confidence intervals
 #'   \item importance_plot: ggplot object of variable importance
@@ -51,6 +61,18 @@
 #' 2. **Spatial Cross-Validation**: If Moran's I is significant, performs spatial
 #'    cross-validation with proper within-fold spatial lag calculation to prevent
 #'    data leakage.
+#'
+#'    The \code{cv_method} argument sets how training and test data are separated:
+#'    \itemize{
+#'      \item "block": contiguous blocks from \code{blockCV::cv_spatial()}, by default
+#'        with a buffer. A fast option for larger datasets.
+#'      \item "lbo": leave-ball-out. Each observation is predicted on its own, after
+#'        dropping all training observations within \code{buffer}. Fits one forest per
+#'        test observation, so it is slow unless \code{lbo_sample} is set.
+#'      \item "hilbert": test folds spread evenly over the study area along a Hilbert
+#'        curve. Without a buffer this measures interpolation between nearby observations.
+#'      \item "kmeans": k-means clusters of the coordinates.
+#'    }
 #'
 #' 3. **Model Comparison** (optional): Compares random forest to traditional spatial econometric
 #'    models (OLS, SAR, SEM, SAC) using RMSE, R², and Moran's I on residuals.
@@ -114,6 +136,9 @@ SArf <- function(formula,
                  k_neighbors = 20,
                  n_folds = 5,
                  n_bootstrap = 20,
+                 cv_method = c("block", "lbo", "hilbert", "kmeans"),
+                 buffer = NULL,
+                 lbo_sample = NULL,
                  block_range = 1000,
                  num_trees = 500,
                  mtry = NULL,
@@ -125,6 +150,8 @@ SArf <- function(formula,
                  create_map = TRUE,
                  seed = 1111,
                  verbose = TRUE) {
+  
+  cv_method <- match.arg(cv_method)
   
   # Set seed for reproducibility
   set.seed(seed)
@@ -179,15 +206,21 @@ SArf <- function(formula,
   
   # Step 3: Spatial Cross-Validation Random Forest
   if (verbose) cat("\nStep 3: Running spatial cross-validation random forest...\n")
-  if (verbose) cat(paste0("  ", n_folds, " folds × ", n_bootstrap, 
-                         " iterations = ", n_folds * n_bootstrap, " models\n"))
+  if (verbose && cv_method != "lbo") {
+    cat(paste0("  ", n_folds, " folds × ", n_bootstrap, 
+               " iterations = ", n_folds * n_bootstrap, " models\n"))
+  }
   
   cv_results <- spatial_cv_rf(
     formula = formula,
     data = data,
     spatial_weights = spatial_weights,
+    coords = coords,
     n_folds = n_folds,
     n_bootstrap = n_bootstrap,
+    cv_method = cv_method,
+    buffer = buffer,
+    lbo_sample = lbo_sample,
     block_range = block_range,
     num_trees = num_trees,
     mtry = mtry,
@@ -275,6 +308,7 @@ SArf <- function(formula,
     
     # Spatial CV results
     spatial_cv_results = cv_results,
+    fold_plots = cv_results$fold_plots,
     
     # Model comparison (NULL if run_spatial_models = FALSE)
     model_comparison = if (!is.null(model_comparison)) model_comparison$table else NULL,
@@ -309,6 +343,8 @@ SArf <- function(formula,
       k_neighbors = k_neighbors,
       n_folds = n_folds,
       n_bootstrap = n_bootstrap,
+      cv_method = cv_method,
+      buffer = cv_results$buffer,
       num_trees = num_trees
     )
   )
@@ -343,6 +379,7 @@ print.SArf <- function(x, ...) {
   
   # Spatial CV performance
   cat("--- Spatial CV Random Forest Performance ---\n")
+  cat("CV method:", x$settings$cv_method, "| buffer:", round(x$settings$buffer), "\n")
   cat("RMSE:", round(x$spatial_cv_results$metrics$rmse, 4), "\n")
   cat("R²:", round(x$spatial_cv_results$metrics$r2, 4), "\n")
   cat("Moran's I (residuals):", round(x$spatial_cv_results$metrics$morans_i, 4), "\n\n")
@@ -505,7 +542,7 @@ print.SArf.models <- function(x, models = TRUE, ...) {
 #'
 #' @param x An object of class 'SArf'
 #' @param which Character: which plot to display? Options: "all", "moran", 
-#'   "importance", "ale", or "comparison" (default: "all")
+#'   "folds", "importance", "ale", or "comparison" (default: "all")
 #' @param ... Additional arguments passed to plotting functions
 #'
 #' @export
@@ -542,6 +579,9 @@ plot.SArf <- function(x, which = "all", ...) {
     
   } else if (which == "moran") {
     print(x$moran_plot)
+  } else if (which == "folds") {
+    if (!is.null(x$fold_plots$folds)) print(x$fold_plots$folds)
+    print(x$fold_plots$example)
   } else if (which == "importance") {
     print(x$importance_plot)
   } else if (which == "ale") {
@@ -559,7 +599,7 @@ plot.SArf <- function(x, which = "all", ...) {
       message("Model comparison not available (run_spatial_models = FALSE)")
     }
   } else {
-    stop("Invalid 'which' argument. Choose from: 'all', 'moran', 'importance', 'ale', 'comparison'")
+    stop("Invalid 'which' argument. Choose from: 'all', 'moran', 'folds', 'importance', 'ale', 'comparison'")
   }
 }
 

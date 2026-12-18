@@ -17,7 +17,7 @@ The SArf package uses `model_data.shp` from the Health Rating Index project.
 
 2. **Place files in:** `inst/extdata/`
 
-3. **The file should already be in EPSG:3857** (Web Mercator projection)
+3. **The file should be in a local projected CRS in metres** (not Web Mercator)
 
 ### For Package Users
 

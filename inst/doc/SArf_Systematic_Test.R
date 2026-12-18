@@ -59,7 +59,7 @@ data_clean <- model_data %>%
 st_geometry(data_clean) <- st_jitter(st_geometry(data_clean), amount = 0.00001)
 
 # Transform to projected CRS (required for spatial blocking)
-data_clean <- st_transform(data_clean, 3857)
+data_clean <- st_transform(data_clean, 2157)
 
 cat("Original observations:", nrow(model_data), "\n")
 cat("After cleaning:", nrow(data_clean), "\n")
@@ -206,7 +206,8 @@ cat("Each observation considers", 20, "nearest neighbors.\n")
 #   3. QUANTIFY UNCERTAINTY: Multiple bootstrap iterations provide CIs
 #
 # HOW IT WORKS:
-#   1. Creates spatially-blocked folds using blockCV package
+#   1. Creates spatially-blocked folds using blockCV package, with a buffer
+#      (other options: cv_method = "lbo", "hilbert" or "kmeans")
 #   2. For each fold and bootstrap iteration:
 #      - Fits RF on training data with spatial lag from training only
 #      - Predicts on test using spatial lag from k-nearest TRAINING neighbors
@@ -226,7 +227,7 @@ cv_results <- SArf:::spatial_cv_rf(
   spatial_weights = spatial_weights,
   n_folds = 3,
   n_bootstrap = 5,
-  block_range = 5000,
+  block_range = 3000,
   num_trees = 100,
   seed = 1111,
   verbose = TRUE
@@ -574,7 +575,7 @@ results <- SArf(
  k_neighbors = 20,
  n_folds = 3,
  n_bootstrap = 5,
- block_range = 5000,
+ block_range = 3000,
  num_trees = 100,
  run_spatial_models = TRUE,
  create_map = TRUE,
@@ -653,7 +654,7 @@ fold_1 <- results$spatial_cv_results$predictions %>%
   filter(fold == 1, iteration == 1)
 
 test_ids <- fold_1 %>% filter(in_training == FALSE) %>% pull(row_id)
-train_ids <- fold_1 %>% filter(in_training == TRUE) %>% pull(row_id)
+train_ids <- results$spatial_cv_results$folds[[1]]$folds[[1]]$train
 
 cat("Fold 1 has", length(train_ids), "training and", length(test_ids), "test observations\n")
 

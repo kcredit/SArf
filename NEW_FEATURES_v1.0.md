@@ -198,7 +198,7 @@ data <- st_read("data.shp") %>%
   filter(complete.cases(outcome, pred1, pred2))
 
 st_geometry(data) <- st_jitter(st_geometry(data), 0.0001)
-data <- st_transform(data, 3857)
+data <- st_transform(data, 2157)
 
 # Run SArf
 results <- SArf(

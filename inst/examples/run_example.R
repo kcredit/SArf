@@ -19,7 +19,7 @@ data <- st_read(data_path, quiet = TRUE)
 
 cat("Dataset size:", nrow(data), "small areas\n")
 cat("\nVariables:\n")
-cat("  - HRI_gaus_n: Health Rating Index (outcome)\n")
+cat("  - HRI_gaus_p: Health Rating Index (outcome)\n")
 cat("  - In22_ED: Deprivation index\n")
 cat("  - NoAuto_p: % households without car\n")
 cat("  - POPD: Population density\n")
@@ -28,13 +28,12 @@ cat("  - ov60: % over 60 years old\n")
 cat("  - nonIrish: % non-Irish nationals\n\n")
 
 # Check data
-summary(data$HRI_gaus_n)
+summary(data$HRI_gaus_p)
 
-# Calculate appropriate block range for spatial CV
-bbox <- st_bbox(data)
-block_range <- min(bbox["xmax"] - bbox["xmin"], 
-                   bbox["ymax"] - bbox["ymin"]) / 3
-cat("Block range:", round(block_range), "meters\n\n")
+# Project to true metres and set the block size for spatial CV
+data <- st_transform(data, 2157)
+block_range <- 3000
+cat("Block range:", block_range, "meters\n\n")
 
 # Choose parameters based on size
 n_rows <- nrow(data)
@@ -57,7 +56,7 @@ cat("Running SArf analysis...\n")
 cat("This may take 30-60 minutes for large datasets\n\n")
 
 results <- SArf(
-  formula = HRI_gaus_n ~ In22_ED + NoAuto_p + POPD + log_dist + ov60 + nonIrish,
+  formula = HRI_gaus_p ~ In22_ED + NoAuto_p + POPD + log_dist + ov60 + nonIrish,
   data = data,
   k_neighbors = 10,
   n_folds = n_folds,

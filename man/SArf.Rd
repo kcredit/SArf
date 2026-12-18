@@ -11,6 +11,9 @@ SArf(
   k_neighbors = 20,
   n_folds = 5,
   n_bootstrap = 20,
+  cv_method = c("block", "lbo", "hilbert", "kmeans"),
+  buffer = NULL,
+  lbo_sample = NULL,
   block_range = 1000,
   num_trees = 500,
   mtry = NULL,
@@ -33,11 +36,23 @@ SArf(
 
 \item{k_neighbors}{Number of neighbors for spatial weights (default: 20)}
 
-\item{n_folds}{Number of spatial CV folds (default: 5)}
+\item{n_folds}{Number of spatial CV folds (default: 5). Ignored for
+\code{cv_method = "lbo"}.}
 
-\item{n_bootstrap}{Number of bootstrap iterations per fold (default: 20)}
+\item{n_bootstrap}{Number of iterations (default: 20). Folds are redrawn in each one.}
 
-\item{block_range}{Spatial blocking range in meters (default: 1000)}
+\item{cv_method}{Cross-validation method (default: "block"). See Details.}
+
+\item{buffer}{Exclusion distance, in the units of the data's projected CRS.
+Training observations within this distance of a test observation are dropped.
+The default (NULL) uses the median distance to the \code{k_neighbors}-th nearest
+neighbour for "block" and "lbo", and 0 for "hilbert" and "kmeans".}
+
+\item{lbo_sample}{Number of randomly chosen test observations per iteration for
+\code{cv_method = "lbo"} (default: NULL, all observations)}
+
+\item{block_range}{Size of the spatial blocks in the units of the data's projected
+CRS (default: 1000). Only used for \code{cv_method = "block"}.}
 
 \item{num_trees}{Number of trees in random forest (default: 500)}
 
@@ -68,6 +83,7 @@ A list of class 'SArf' containing:
   \item moran_test: Moran's I test results for dependent variable
   \item moran_plot: ggplot object of Moran's I scatter plot
   \item spatial_cv_results: Spatial CV predictions and metrics
+  \item fold_plots: Maps of the folds actually used (first iteration)
   \item model_comparison: Comparison table of RF vs spatial econometric models (NULL if run_spatial_models = FALSE)
   \item variable_importance: Variable importance with 95\% confidence intervals
   \item importance_plot: ggplot object of variable importance
@@ -94,6 +110,18 @@ This function implements a comprehensive spatial autoregressive random forest wo
 2. **Spatial Cross-Validation**: If Moran's I is significant, performs spatial
    cross-validation with proper within-fold spatial lag calculation to prevent
    data leakage.
+
+   The \code{cv_method} argument sets how training and test data are separated:
+   \itemize{
+     \item "block": contiguous blocks from \code{blockCV::cv_spatial()}, by default
+       with a buffer. A fast option for larger datasets.
+     \item "lbo": leave-ball-out. Each observation is predicted on its own, after
+       dropping all training observations within \code{buffer}. Fits one forest per
+       test observation, so it is slow unless \code{lbo_sample} is set.
+     \item "hilbert": test folds spread evenly over the study area along a Hilbert
+       curve. Without a buffer this measures interpolation between nearby observations.
+     \item "kmeans": k-means clusters of the coordinates.
+   }
 
 3. **Model Comparison** (optional): Compares random forest to traditional spatial econometric
    models (OLS, SAR, SEM, SAC) using RMSE, R², and Moran's I on residuals.

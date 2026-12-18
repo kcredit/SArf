@@ -10,7 +10,7 @@
 \item{x}{An object of class 'SArf'}
 
 \item{which}{Character: which plot to display? Options: "all", "moran", 
-"importance", "ale", or "comparison" (default: "all")}
+"folds", "importance", "ale", or "comparison" (default: "all")}
 
 \item{...}{Additional arguments passed to plotting functions}
 }

@@ -123,7 +123,10 @@ SArf(
   k_neighbors = 20,     # Number of neighbors for weights
   n_folds = 5,          # Spatial CV folds
   n_bootstrap = 20,     # Bootstrap iterations
-  block_range = 1000,   # Spatial blocking range (meters)
+  cv_method = "block",  # "block", "lbo", "hilbert" or "kmeans"
+  buffer = NULL,        # Exclusion distance (NULL = automatic)
+  lbo_sample = NULL,    # Test observations per iteration for "lbo"
+  block_range = 1000,   # Spatial block size (units of the CRS)
   num_trees = 500,      # RF trees
   mtry = NULL,          # Variables per split
   alpha = 0.05,         # Significance level
@@ -149,6 +152,7 @@ All helper functions are documented and available:
 - `create_spatial_weights()` - Spatial weights matrix
 - `spatial_cv_rf()` - Spatial CV with RF
 - `compare_spatial_models()` - RF vs OLS/SAR/SEM/SAC
+- `make_cv_folds()` - Creates the training, test and dropped sets for each CV method
 - `calculate_importance_ci()` - Bootstrap importance
 - `calculate_ale_ci()` - ALE plots with CIs
 - `create_leaflet_map()` - Interactive mapping

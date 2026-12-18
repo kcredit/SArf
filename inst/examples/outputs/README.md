@@ -19,7 +19,7 @@ block_range <- min(bbox["xmax"] - bbox["xmin"],
 
 # Run analysis
 results <- SArf(
-  HRI_gaus_n ~ In22_ED + NoAuto_p + POPD + log_dist + ov60 + nonIrish,
+  HRI_gaus_p ~ In22_ED + NoAuto_p + POPD + log_dist + ov60 + nonIrish,
   data = data,
   k_neighbors = 10,
   n_folds = 3,
